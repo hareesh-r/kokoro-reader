@@ -209,6 +209,12 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
     root = host.attachShadow({ mode: 'open' });
     root.innerHTML = '<style>' + CSS + '</style>' + HTML;
     document.documentElement.appendChild(host);
+    /* some pages rebuild the document and drop unknown nodes: put the panel back if that happens while it is open */
+    try {
+      new MutationObserver(function () {
+        if (host && !host.isConnected && host.style.display !== 'none') document.documentElement.appendChild(host);
+      }).observe(document.documentElement, { childList: true });
+    } catch (e) { /* ignore */ }
     ['panel', 'mini', 'mplay', 'mexp', 'mode', 'shrink', 'doctitle', 'min', 'close', 'prev', 'play', 'next', 'rate', 'gear', 'prog', 'info', 'settings', 'voice', 'voicesel', 'vprev', 'blendrow', 'swtheme', 'swsent',
       'server', 'autoscroll', 'autostart', 'onpage', 'showtext', 'reload', 'check', 'diag', 'dbg', 'paste', 'pastemsg', 'pastebox', 'pastego', 'text'].forEach(function (id) {
       el[id] = root.getElementById(id);
@@ -711,8 +717,9 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
   }
 
   /* ---------- messages from the toolbar button and shortcuts ---------- */
-  chrome.runtime.onMessage.addListener(function (msg) {
+  chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (!msg) return;
+    try { if (sendResponse) sendResponse({ ok: true }); } catch (e) { /* sender is gone */ }
     if (msg.type === 'toggle-panel') { if (panelOpen()) closePanel(); else openPanel(false); }
     else if (msg.type === 'play-pause') { if (!panelOpen()) openPanel(true); else toggle(); }
   });

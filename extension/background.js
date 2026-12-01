@@ -63,7 +63,10 @@ function sendToActiveTab(msg) {
     if (!tabs || !tabs[0]) return;
     var id = tabs[0].id;
     chrome.tabs.sendMessage(id, msg, function () {
-      if (!chrome.runtime.lastError) return;
+      var err = chrome.runtime.lastError;
+      if (!err) return;
+      /* inject only when nothing is listening yet; any other error means the reader is already there */
+      if (!/Receiving end does not exist|Could not establish connection/i.test(err.message || '')) return;
       chrome.scripting.executeScript({ target: { tabId: id }, files: PAGE_FILES }, function () {
         if (chrome.runtime.lastError) return; // restricted page such as chrome:// or the Web Store
         setTimeout(function () { chrome.tabs.sendMessage(id, msg, function () { void chrome.runtime.lastError; }); }, 80);
