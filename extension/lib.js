@@ -114,48 +114,96 @@
     return { words: words, paras: paras, segs: segs, chunks: chunks };
   }
 
-  /* Map server word timestamps onto display words by cumulative letter/digit
-     count. Exact when texts match, degrades gracefully when the server
-     expands numbers or symbols. Returns [{s,e}] per word in [w0,w1). */
+  /* Map server word timestamps onto display words.
+     The server says numbers and symbols out loud ("600,000" becomes "six hundred thousand"), so its word
+     list is not the same length as ours. Counting letters over the whole chunk lets every such difference
+     push the highlight further off. Instead, words that read the same on both sides are used as anchors,
+     and only the stretch between two anchors is spread by letter count, so an error never carries on past
+     the next matching word. Returns [{s,e}] per word in [w0,w1), with s never going backwards. */
+  var DIGIT_WEIGHT = 2.4;
+  function norm(s) { return String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); }
+  function weight(s) {
+    var m = String(s || '').match(ALNUM_G); if (!m) return 0;
+    var w = 0; for (var k = 0; k < m.length; k++) w += /\p{N}/u.test(m[k]) ? DIGIT_WEIGHT : 1;
+    return w;
+  }
   function alignWords(words, w0, w1, timestamps, duration) {
-    var n = w1 - w0, out = new Array(n), i;
-    var wt = [], Cd = 0;
-    for (i = 0; i < n; i++) { var c = alnumLen(words[w0 + i].sp); wt.push(c); Cd += c; }
-    var toks = [], Ct = 0;
+    var n = w1 - w0, out = new Array(n), i, j;
+    var D = [], dw = [];
+    for (i = 0; i < n; i++) { var sp = words[w0 + i].sp; D.push(norm(sp)); dw.push(weight(sp)); }
+    var T = [];
     (timestamps || []).forEach(function (t) {
-      var c = alnumLen(t.word);
-      if (!c) return;
-      toks.push({ c: c, s: +t.start_time, e: +t.end_time, cum: Ct });
-      Ct += c;
+      var nm = norm(t.word); if (!nm) return;
+      T.push({ n: nm, w: weight(t.word), s: +t.start_time, e: +t.end_time });
     });
-    var acc = 0;
-    if (!toks.length || !Cd) {
-      var dur = duration || 0, tot = Cd || n;
+    var Cd = 0; for (i = 0; i < n; i++) Cd += dw[i];
+    if (!T.length || !Cd) {
+      var dur = duration || 0, tot = Cd || n, acc0 = 0;
       for (i = 0; i < n; i++) {
-        var wgt = Cd ? wt[i] : 1;
-        out[i] = { s: acc / tot * dur, e: (acc + wgt) / tot * dur };
-        acc += wgt;
+        var wgt = Cd ? dw[i] : 1;
+        out[i] = { s: acc0 / tot * dur, e: (acc0 + wgt) / tot * dur };
+        acc0 += wgt;
       }
       return out;
     }
-    function at(x, isEnd) {
-      var lo = 0, hi = toks.length - 1;
-      while (lo < hi) {
-        var mid = (lo + hi) >> 1, t = toks[mid];
-        var goRight = isEnd ? (t.cum + t.c < x - 1e-6) : (t.cum + t.c <= x + 1e-6);
-        if (goRight) lo = mid + 1; else hi = mid;
+    var endAll = T[T.length - 1].e;
+
+    /* spread display words [a,b) over the time span [t0,t1] by their spoken weight */
+    function spread(a, b, t0, t1) {
+      var tw = 0, k; for (k = a; k < b; k++) tw += dw[k];
+      var acc = 0;
+      for (k = a; k < b; k++) {
+        if (!dw[k]) { out[k] = { s: t0 + (tw ? acc / tw : 0) * (t1 - t0), e: 0 }; out[k].e = out[k].s; continue; }
+        out[k] = { s: t0 + acc / tw * (t1 - t0), e: t0 + (acc + dw[k]) / tw * (t1 - t0) };
+        acc += dw[k];
       }
-      var tk = toks[lo];
-      var f = Math.min(1, Math.max(0, (x - tk.cum) / tk.c));
-      return tk.s + f * (tk.e - tk.s);
     }
+    /* next anchor: nearest pair of equal words, preferring pairs that are followed by another equal pair */
+    function findAnchor(i0, j0) {
+      var best = null, bestScore = 1e9, di, dj;
+      for (di = 0; di <= 10 && i0 + di < n; di++) {
+        if (!D[i0 + di]) continue;
+        for (dj = 0; dj <= 24 && j0 + dj < T.length; dj++) {
+          if (D[i0 + di] !== T[j0 + dj].n) continue;
+          var nextOk = (i0 + di + 1 >= n || j0 + dj + 1 >= T.length) ? true : (function () {
+            var q = i0 + di + 1; while (q < n && !D[q]) q++;
+            return q >= n || D[q] === T[j0 + dj + 1].n;
+          })();
+          var score = di + dj + (nextOk ? 0 : 6);
+          if (score < bestScore) { bestScore = score; best = { i: i0 + di, j: j0 + dj }; }
+          break; // later tokens only give worse scores for this display word
+        }
+      }
+      return best;
+    }
+
+    var i0 = 0, j0 = 0, lastEnd = 0;
+    while (i0 < n) {
+      while (i0 < n && !D[i0]) { out[i0] = { s: lastEnd, e: lastEnd }; i0++; }
+      if (i0 >= n) break;
+      if (j0 >= T.length) { for (; i0 < n; i0++) out[i0] = { s: lastEnd, e: lastEnd }; break; }
+      if (D[i0] === T[j0].n) { // plain match
+        out[i0] = { s: T[j0].s, e: T[j0].e }; lastEnd = T[j0].e; i0++; j0++; continue;
+      }
+      var an = findAnchor(i0 + 1 <= n ? i0 : i0, j0);
+      var ai = n, aj = T.length;
+      if (an && !(an.i === i0 && an.j === j0)) { ai = an.i; aj = an.j; }
+      // words i0..ai-1 were read as tokens j0..aj-1
+      var t0 = T[Math.min(j0, T.length - 1)].s, t1 = aj > j0 ? T[aj - 1].e : t0;
+      if (aj === T.length && ai === n) t1 = Math.max(t1, endAll);
+      if (aj === j0) { t1 = t0; } // nothing was said for these words
+      spread(i0, ai, t0, t1);
+      if (aj > j0) lastEnd = t1;
+      i0 = ai; j0 = aj;
+      if (!an) break;
+    }
+    // times must never go backwards (playback finds the word by binary search on the start time)
+    var prev = 0;
     for (i = 0; i < n; i++) {
-      var x0 = acc / Cd * Ct, x1 = (acc + wt[i]) / Cd * Ct;
-      acc += wt[i];
-      var s = at(x0, false);
-      var e = wt[i] ? at(x1, true) : s;
-      if (e < s) e = s;
-      out[i] = { s: s, e: e };
+      if (!out[i]) out[i] = { s: prev, e: prev };
+      if (out[i].s < prev) out[i].s = prev;
+      if (out[i].e < out[i].s) out[i].e = out[i].s;
+      prev = out[i].s;
     }
     return out;
   }

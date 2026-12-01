@@ -1,12 +1,19 @@
 /* Kokoro Reader content script: panel UI, document text, playback and word highlighting. */
 (function () {
   'use strict';
-  if (window.__krLoaded) return;
+  if (window.__krLoaded) {
+    /* already loaded: stop here, unless that copy belongs to an extension instance that was reloaded and is dead */
+    var alive = false;
+    try { alive = !!(window.__krAlive && window.__krAlive()); } catch (e) { alive = false; }
+    if (alive) return;
+    var oldHost = document.getElementById('kokoro-reader-host'); if (oldHost) oldHost.remove();
+  }
   window.__krLoaded = true;
+  window.__krAlive = function () { try { return !!chrome.runtime.id; } catch (e) { return false; } };
   var KR = window.KR;
   var isDocs = location.hostname === 'docs.google.com' && /^\/document\//.test(location.pathname);
   function LOG(t, d) { if (window.KRLOG) KRLOG.add(t, d); }
-  if (window.KRLOG) KRLOG.version = '0.4.0';
+  if (window.KRLOG) KRLOG.version = '0.4.1';
 
   var DEFAULTS = { voice: 'af_heart+af_sarah', server: 'http://localhost:8880', rate: 1, autoscroll: true, autostart: true, onpage: true, showtext: false, theme: 'orange', sentTheme: 'match', mode: null, mini: false, pos: null, miniPos: null };
   var THEMES = {
@@ -48,6 +55,7 @@
   }
   var S = Object.assign({}, DEFAULTS);
   var settingsLoaded = false, ovStatus = 'searching';
+  var openSeq = 0, lastCmdAt = 0, lastCmdType = '', selInfo = null, navKey = '';
 
   var host = null, root = null, el = {};
   var M = null, spans = [];
@@ -131,7 +139,7 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
 
   var HTML = '\
 <div class="panel" id="panel">\
- <div class="hd"><div class="ttl"><b>Kokoro Reader v0.4.0</b><span id="doctitle"></span></div>\
+ <div class="hd"><div class="ttl"><b>Kokoro Reader v0.4.1</b><span id="doctitle"></span></div>\
   <button class="ib" id="mode" title="Switch theme"><svg class="sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button><button class="ib" id="shrink" title="Shrink to a small button"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg></button><button class="ib" id="min" title="Collapse panel"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l7 7 7-7"/></svg></button><button class="ib" id="close" title="Close"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>\
  <div class="ctl">\
   <button class="ib" id="prev" title="Previous sentence"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 5h2.5v14H6zM20 5v14L9.5 12z"/></svg></button>\
@@ -253,7 +261,7 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
     el.onpage.onchange = function () { S.onpage = el.onpage.checked; saveSettings(); if (S.onpage) attachOverlay(); else if (window.KRO) KRO.detach(); applyTextVis(); updateInfo(); };
     el.showtext.onchange = function () { S.showtext = el.showtext.checked; saveSettings(); applyTextVis(); };
     el.autostart.onchange = function () { S.autostart = el.autostart.checked; saveSettings(); };
-    el.reload.onclick = function () { loadText(); };
+    el.reload.onclick = function () { var my = ++openSeq; token++; playing = false; try { audio.pause(); } catch (e) { /* ignore */ } updatePlayBtn(); loadText(my); };
     el.dbg.onclick = copyReport;
     el.diag.onclick = function () { setInfo(window.KRO ? KRO.diagnose() : 'Overlay script missing'); };
     el.check.onclick = function () {
@@ -443,17 +451,21 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
   function docTitle() { return (document.title || (isDocs ? 'Document' : location.hostname)).replace(/ - Google Docs$/, ''); }
 
   async function openPanel(forceStart) {
+    var my = ++openSeq;
     if (!settingsLoaded) await loadSettings();
+    if (my !== openSeq) return;                       // closed (or reopened) while settings were loading
     if (!host) buildPanel(); else { host.style.display = ''; applySettingsToUI(); }
     el.doctitle.textContent = docTitle();
     setupMediaSession();
     if (M) attachOverlay();
     if (!M) {
-      var ok = await loadText();
-      if (ok && (forceStart || S.autostart)) toggle();
+      var ok = await loadText(my);
+      if (my !== openSeq || !panelOpen()) return;     // the panel was closed while the text was loading: stay silent
+      if (ok && (forceStart || S.autostart)) startReading();
     } else if (forceStart && !playing) toggle();
   }
   function closePanel() {
+    openSeq++;                                         // cancels any load that is still in flight
     token++; playing = false; audio.pause(); cancelAnimationFrame(raf); updatePlayBtn();
     if (window.KRO) KRO.detach();
     if (host) host.style.display = 'none';
@@ -471,10 +483,11 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
   function updateInfo() {
     if (!host || !M || busy) return;
     var w = Math.max(0, cur.word), rem = M.words.length - w;
+    if (M.range) rem = Math.max(0, M.range.w1 - w);
     var mins = Math.max(1, Math.round(rem / (165 * S.rate)));
     var extra = '';
     if (S.onpage) extra = ovStatus === 'searching' ? '  ·  matching the page...' : (ovStatus === 'failed' ? '  ·  could not match the page, text shown here' : '');
-    setInfo('Word ' + (w + 1) + ' of ' + M.words.length + '  ·  about ' + mins + ' min left' + extra);
+    setInfo(M.range ? 'Selection: word ' + (Math.max(w, M.range.w0) - M.range.w0 + 1) + ' of ' + (M.range.w1 - M.range.w0) + '  ·  about ' + mins + ' min left' + extra : 'Word ' + (w + 1) + ' of ' + M.words.length + '  ·  about ' + mins + ' min left' + extra);
   }
 
   /* ---------- document text ---------- */
@@ -493,38 +506,100 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
     return text;
   }
 
-  async function loadText() {
-    setBusy(false); setInfo(isDocs ? 'Reading document text...' : 'Reading this page...');
-    var raw;
+  /* ---------- selected text on Google Docs ---------- */
+  /* Docs draws on a canvas, so the selection is only reachable through its hidden text input.
+     A copy there hands over the selected text; with nothing selected the copy does nothing. */
+  function docsSelection() {
     try {
-      if (isDocs) raw = await fetchDocText();
-      else {
+      var f = document.querySelector('.docs-texteventtarget-iframe');
+      if (!f || !f.contentDocument || !f.contentWindow) return '';
+      var d = f.contentDocument, w = f.contentWindow, got = '';
+      var h = function (e) { try { got = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (x) { /* ignore */ } };
+      w.addEventListener('copy', h, false);
+      try { d.execCommand('copy'); } catch (x) { /* ignore */ }
+      w.removeEventListener('copy', h, false);
+      return got;
+    } catch (e) { return ''; }
+  }
+  function normTok(t) { return String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); }
+  /* find the selected words inside the full document words: returns {w0, w1} or null */
+  function locateSelection(full, selText) {
+    var sel = KR.buildModel(selText).words, S1 = [], F = [], FI = [], i, k;
+    for (i = 0; i < sel.length; i++) { var n1 = normTok(sel[i].t); if (n1) S1.push(n1); }
+    for (i = 0; i < full.words.length; i++) { var n2 = normTok(full.words[i].t); if (n2) { F.push(n2); FI.push(i); } }
+    if (!S1.length || !F.length) return null;
+    var tries = [Math.min(S1.length, 10), Math.min(S1.length, 5), Math.min(S1.length, 3)].filter(function (v, ix, a) { return a.indexOf(v) === ix; });
+    var ref = cur.word >= 0 ? cur.word : 0;
+    for (var t = 0; t < tries.length; t++) {
+      var K = tries[t], cands = [];
+      for (i = 0; i + K <= F.length; i++) {
+        var ok = true;
+        for (k = 0; k < K; k++) if (F[i + k] !== S1[k]) { ok = false; break; }
+        if (ok) cands.push(i);
+      }
+      if (!cands.length) continue;
+      // several copies of the same text: prefer the one whose last word also matches, then the one nearest the current position
+      var good = cands.filter(function (c) { return F[Math.min(F.length - 1, c + S1.length - 1)] === S1[S1.length - 1]; });
+      var pool = good.length ? good : cands;
+      pool.sort(function (x, y) { return Math.abs(FI[x] - ref) - Math.abs(FI[y] - ref); });
+      var start = pool[0], end = Math.min(F.length - 1, start + S1.length - 1);
+      return { w0: FI[start], w1: FI[end] + 1 };
+    }
+    return null;
+  }
+
+  async function loadText(my) {
+    if (my === undefined) my = openSeq;
+    setBusy(false); setInfo(isDocs ? 'Reading document text...' : 'Reading this page...');
+    var raw, range = null, selText = '';
+    try {
+      if (isDocs) {
+        selText = docsSelection().trim();
+        raw = await fetchDocText();
+        if (my !== openSeq) return false;
+        if (selText) {
+          var full = KR.buildModel(raw);
+          range = locateSelection(full, selText);
+          if (!range) { raw = selText; }                // could not place it in the document: read the selection on its own
+        }
+      } else {
         if (!window.KRP) throw new Error('Page reader missing.');
         var ex = KRP.extract();
         raw = ex.text;
-        if (host) el.doctitle.textContent = docTitle() + (ex.mode === 'selection' ? '  ·  selected text' : '');
+        if (ex.mode === 'selection') selText = '1';
       }
     }
     catch (e) {
+      if (my !== openSeq) return false;
       el.pastemsg.textContent = String(e.message || e) + ' Paste the text below instead.';
       el.paste.hidden = false;
       setInfo('Could not read the document automatically.', true);
       return false;
     }
+    if (my !== openSeq) return false;
     el.paste.hidden = true;
-    return setModel(raw);
+    selInfo = selText ? { range: range, text: isDocs ? selText : '' } : null;
+    var okModel = setModel(raw, range);
+    if (host) el.doctitle.textContent = docTitle() + (selText ? '  ·  selected text' : '');
+    return okModel;
   }
+  function startReading() { if (!M || !M.words.length) return; if (!playing) { if (M.range) cur = { chunk: -1, word: -1, seg: -1, times: null }; toggle(); } }
 
-  function setModel(raw) {
+  function setModel(raw, range) {
     token++; playing = false; finished = false; audio.pause(); audio.removeAttribute('src'); cancelAnimationFrame(raf);
     clearCache();
     cur = { chunk: -1, word: -1, seg: -1, times: null };
     M = KR.buildModel(raw);
+    M.range = null;
+    if (range && range.w1 > range.w0) {                 // read only the selected words
+      M.range = range;
+      M.chunks = M.chunks.filter(function (c) { return c.w1 > range.w0 && c.w0 < range.w1; });
+    }
     updatePlayBtn();
     if (window.KRO) KRO.detach();
     if (!M.words.length) { el.text.textContent = ''; setInfo(isDocs ? 'This document has no text to read.' : 'No readable text found on this page. Select some text and press Alt+Shift+L.', true); return false; }
     renderText();
-    el.prog.max = String(M.words.length - 1); el.prog.value = '0';
+    el.prog.min = String(M.range ? M.range.w0 : 0); el.prog.max = String(M.range ? M.range.w1 - 1 : M.words.length - 1); el.prog.value = String(M.range ? M.range.w0 : 0);
     attachOverlay();
     updateInfo();
     return true;
@@ -597,7 +672,10 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
     var times = cur.times; if (!times || cur.chunk < 0 || !times.length) return;
     var t = audio.currentTime, lo = 0, hi = times.length - 1, k = 0;
     while (lo <= hi) { var mid = (lo + hi) >> 1; if (times[mid].s <= t + 0.001) { k = mid; lo = mid + 1; } else hi = mid - 1; }
-    setCurrentWord(M.chunks[cur.chunk].w0 + k);
+    var wi = M.chunks[cur.chunk].w0 + k;
+    if (M.range && wi >= M.range.w1) { audio.pause(); finish(); return; }
+    if (M.range && wi < M.range.w0) wi = M.range.w0;
+    setCurrentWord(wi);
   }
   function setCurrentWord(i) {
     if (i === cur.word) return;
@@ -663,15 +741,15 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
   function toggle() { LOG('toggle', { wasPlaying: playing });
     if (!M || !M.words.length) return;
     if (playing) { playing = false; audio.pause(); updatePlayBtn(); return; }
-    if (finished) { startFrom(0); return; }
+    if (finished) { startFrom(M.range ? M.range.w0 : 0); return; }
     playing = true; updatePlayBtn();
     if (cur.times && audio.getAttribute('src') && cur.chunk >= 0 && !audio.ended) {
       audio.play().then(startTick).catch(playFail);
-    } else startFrom(cur.word >= 0 ? cur.word : 0);
+    } else startFrom(cur.word >= 0 ? cur.word : (M.range ? M.range.w0 : 0));
   }
 
   function seekToWord(i, autoplay) { LOG('seek', { word: i });
-    i = Math.max(0, Math.min(M.words.length - 1, i));
+    i = Math.max(M.range ? M.range.w0 : 0, Math.min(M.range ? M.range.w1 - 1 : M.words.length - 1, i));
     var ci = chunkOfWord(i);
     finished = false;
     if (ci === cur.chunk && cur.times && audio.getAttribute('src')) {
@@ -716,14 +794,80 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
     } catch (e) { /* not supported */ }
   }
 
+  /* ---------- page / doc tab changes ---------- */
+  function navKeyNow() {
+    if (isDocs) { var m = location.pathname.match(/\/d\/([^/]+)/); return (m ? m[1] : '') + '|' + (new URLSearchParams(location.search).get('tab') || ''); }
+    return location.origin + location.pathname + location.search;
+  }
+  navKey = navKeyNow();
+  /* Docs switches document tabs without reloading the page, so the text we hold may belong to another tab */
+  setInterval(function () {
+    var k = navKeyNow();
+    if (k === navKey) return;
+    navKey = k;
+    LOG('navigated', { key: k });
+    var wasOpen = panelOpen();
+    token++; playing = false; finished = false; try { audio.pause(); } catch (e) { /* ignore */ }
+    cancelAnimationFrame(raf); clearCache();
+    if (window.KRO) KRO.detach();
+    M = null; selInfo = null; cur = { chunk: -1, word: -1, seg: -1, times: null };
+    if (!host) return;
+    updatePlayBtn();
+    if (wasOpen) { el.doctitle.textContent = docTitle(); var my = ++openSeq; loadText(my).then(function (ok) { if (ok && my === openSeq) setInfo((isDocs ? 'Switched to another tab of the doc. ' : 'Page changed. ') + 'Press play to read it.'); }); }
+  }, 500);
+
   /* ---------- messages from the toolbar button and shortcuts ---------- */
+  /* If the user has selected different text since the last read, read that instead */
+  async function selectionChanged() {
+    if (!isDocs || !M) return false;
+    var t = docsSelection().trim();
+    if (!t) return false;
+    return !(selInfo && selInfo.text === t);
+  }
+  async function handleCommand(type) {
+    var now = Date.now();
+    if (type === lastCmdType && now - lastCmdAt < 200) return;   // the same command twice in a row is one press
+    lastCmdType = type; lastCmdAt = now;
+    if (type === 'toggle-panel') { if (panelOpen()) closePanel(); else openPanel(false); }
+    else if (type === 'play-pause') {
+      if (!panelOpen()) { openPanel(true); return; }
+      if (await selectionChanged()) {
+        var my = ++openSeq; token++; playing = false; try { audio.pause(); } catch (e) { /* ignore */ }
+        M = null; var ok = await loadText(my);
+        if (ok && my === openSeq && panelOpen()) startReading();
+      } else toggle();
+    } else if (type === 'read-selection') {
+      if (!panelOpen()) { await openPanel(true); return; }
+      var my2 = ++openSeq; token++; playing = false; try { audio.pause(); } catch (e) { /* ignore */ }
+      M = null; var ok2 = await loadText(my2);
+      if (ok2 && my2 === openSeq && panelOpen()) startReading();
+    }
+  }
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (!msg) return;
     try { if (sendResponse) sendResponse({ ok: true }); } catch (e) { /* sender is gone */ }
-    if (msg.type === 'toggle-panel') { if (panelOpen()) closePanel(); else openPanel(false); }
-    else if (msg.type === 'play-pause') { if (!panelOpen()) openPanel(true); else toggle(); }
+    if (msg.type === 'toggle-panel' || msg.type === 'play-pause' || msg.type === 'read-selection') handleCommand(msg.type);
   });
 
+  // DEV-HOOK-BEGIN
+  try { document.documentElement.setAttribute('data-kr-ver', '0.4.1'); } catch (e0) { /* ignore */ }
+  document.addEventListener('kr-dev', function (e) {
+    var out = { ok: true };
+    try {
+      var d = JSON.parse(e.detail || '{}');
+      if (d.n !== 'dev-7f3a91c2') return;
+      if (d.cmd === 'toggle-panel' || d.cmd === 'play-pause' || d.cmd === 'read-selection') handleCommand(d.cmd);
+      else if (d.cmd === 'report') out.report = KRLOG.report({ state: { words: M && M.words.length, range: M && M.range, word: cur.word, playing: playing, overlay: ovStatus }, snapshot: window.KRO && KRO.snapshot && KRO.snapshot() });
+      else if (d.cmd === 'seek' && M) seekToWord(d.arg | 0, true);
+      else if (d.cmd === 'selection') out.selection = docsSelection().slice(0, 200);
+      else if (d.cmd === 'setpos') { /* reserved */ }
+      out.state = { version: '0.4.1', isDocs: isDocs, panel: panelOpen(), playing: playing, words: M && M.words.length, chunks: M && M.chunks.length, range: M && M.range, word: cur.word, ov: ovStatus,
+        info: host && el.info ? el.info.textContent : null, title: host && el.doctitle ? el.doctitle.textContent : null, navKey: navKey, seq: openSeq, kro: window.KRO && KRO.debug ? KRO.debug() : null,
+        t: audio ? +audio.currentTime.toFixed(2) : null, paused: audio ? audio.paused : null };
+    } catch (err) { out = { ok: false, err: String(err && err.message || err) }; }
+    try { document.documentElement.setAttribute('data-kr-out', JSON.stringify(out)); } catch (x) { /* ignore */ }
+  });
+  // DEV-HOOK-END
 
   window.__krTest = { openPanel: openPanel, seek: function (i) { seekToWord(i, true); }, kro: function () { return window.KRO && KRO.debug(); }, state: function () { return { cur: cur, playing: playing, words: M && M.words.length, chunks: M && M.chunks.length }; } };
 })();

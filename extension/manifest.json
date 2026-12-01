@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Kokoro Reader",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Read any web page or Google Doc aloud with your local Kokoro voice, with word by word highlighting.",
   "icons": {
     "16": "icon16.png",

@@ -55,6 +55,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
 });
 
 var PAGE_FILES = ['log.js', 'lib.js', 'pagemode.js', 'content.js'];
+var DOCS_FILES = ['log.js', 'lib.js', 'overlay.js', 'content.js']; // Google Docs draws its highlight with overlay.js, never pagemode.js
 
 /* Docs tabs already have the reader. On any other page it is injected on demand,
    only after the user clicks the icon or presses the shortcut (activeTab). */
@@ -67,7 +68,8 @@ function sendToActiveTab(msg) {
       if (!err) return;
       /* inject only when nothing is listening yet; any other error means the reader is already there */
       if (!/Receiving end does not exist|Could not establish connection/i.test(err.message || '')) return;
-      chrome.scripting.executeScript({ target: { tabId: id }, files: PAGE_FILES }, function () {
+      var isDocs = /^https:\/\/docs\.google\.com\/document\//.test(tabs[0].url || '');
+      chrome.scripting.executeScript({ target: { tabId: id }, files: isDocs ? DOCS_FILES : PAGE_FILES }, function () {
         if (chrome.runtime.lastError) return; // restricted page such as chrome:// or the Web Store
         setTimeout(function () { chrome.tabs.sendMessage(id, msg, function () { void chrome.runtime.lastError; }); }, 80);
       });

@@ -84,7 +84,7 @@ The extension only talks to Google Docs and your local server. No analytics, no 
 
 ## Development
 
-`extension/` is the Manifest V3 extension. `server/` and `windows/` hold the `kokoro-reader` server command for macOS or Linux and for Windows. `macos/` and `scripts/build-dmg.sh` build the dmg, `windows/installer.iss` builds the exe, and `scripts/build-extension.sh` makes the extension zip. Pushing a tag like `v0.4.0` builds all three and publishes a release through GitHub Actions.
+`extension/` is the Manifest V3 extension. `server/` and `windows/` hold the `kokoro-reader` server command for macOS or Linux and for Windows. `macos/` and `scripts/build-dmg.sh` build the dmg, `windows/installer.iss` builds the exe, and `scripts/build-extension.sh` makes the extension zip. Pushing a tag like `v0.4.1` builds all three and publishes a release through GitHub Actions.
 
 ## Credits
 
