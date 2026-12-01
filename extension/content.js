@@ -72,7 +72,7 @@
 .panel{--ring:#D35400;--sent:#ffe3c4;width:410px;height:min(660px,calc(100vh - 96px));display:flex;flex-direction:column;background:#fffaf5;color:#2b211c;border:1px solid #f0d9c8;border-radius:14px;box-shadow:0 14px 44px rgba(0,0,0,.24);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden}\
 .panel.min,.panel.notext{height:auto}\
 .panel.notext .text{display:none}\
-.panel.min .text,.panel.min .settings,.panel.min .paste{display:none}\
+.panel.min .text,.panel.min .settings,.panel.min .paste,.panel.min .vrow,.panel.min .blend,.panel.min .info{display:none}\
 .hd{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #f0d9c8}\
 .ttl{flex:1;min-width:0}\
 .ttl b{display:block;font-size:14px;color:var(--ring)}\
@@ -849,25 +849,6 @@ input[type=range]{width:calc(100% - 24px);margin:6px 12px 0;accent-color:var(--r
     if (msg.type === 'toggle-panel' || msg.type === 'play-pause' || msg.type === 'read-selection') handleCommand(msg.type);
   });
 
-  // DEV-HOOK-BEGIN
-  try { document.documentElement.setAttribute('data-kr-ver', '0.4.1'); } catch (e0) { /* ignore */ }
-  document.addEventListener('kr-dev', function (e) {
-    var out = { ok: true };
-    try {
-      var d = JSON.parse(e.detail || '{}');
-      if (d.n !== 'dev-7f3a91c2') return;
-      if (d.cmd === 'toggle-panel' || d.cmd === 'play-pause' || d.cmd === 'read-selection') handleCommand(d.cmd);
-      else if (d.cmd === 'report') out.report = KRLOG.report({ state: { words: M && M.words.length, range: M && M.range, word: cur.word, playing: playing, overlay: ovStatus }, snapshot: window.KRO && KRO.snapshot && KRO.snapshot() });
-      else if (d.cmd === 'seek' && M) seekToWord(d.arg | 0, true);
-      else if (d.cmd === 'selection') out.selection = docsSelection().slice(0, 200);
-      else if (d.cmd === 'setpos') { /* reserved */ }
-      out.state = { version: '0.4.1', isDocs: isDocs, panel: panelOpen(), playing: playing, words: M && M.words.length, chunks: M && M.chunks.length, range: M && M.range, word: cur.word, ov: ovStatus,
-        info: host && el.info ? el.info.textContent : null, title: host && el.doctitle ? el.doctitle.textContent : null, navKey: navKey, seq: openSeq, kro: window.KRO && KRO.debug ? KRO.debug() : null,
-        t: audio ? +audio.currentTime.toFixed(2) : null, paused: audio ? audio.paused : null };
-    } catch (err) { out = { ok: false, err: String(err && err.message || err) }; }
-    try { document.documentElement.setAttribute('data-kr-out', JSON.stringify(out)); } catch (x) { /* ignore */ }
-  });
-  // DEV-HOOK-END
 
   window.__krTest = { openPanel: openPanel, seek: function (i) { seekToWord(i, true); }, kro: function () { return window.KRO && KRO.debug(); }, state: function () { return { cur: cur, playing: playing, words: M && M.words.length, chunks: M && M.chunks.length }; } };
 })();
